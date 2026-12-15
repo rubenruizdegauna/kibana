@@ -31,6 +31,7 @@ import type {
   AgentPolicy,
 } from '../../types';
 import type {
+  AgentlessParams,
   DownloadSource,
   FullAgentPolicyDownload,
   FullAgentPolicyInput,
@@ -73,6 +74,7 @@ import {
   DEFAULT_CLUSTER_PERMISSIONS,
 } from './package_policies_to_agent_permissions';
 import { fetchRelatedSavedObjects } from './related_saved_objects';
+import { buildAgentlessParams, getAgentlessParamsPackagePolicy } from './agentless_params';
 import { generateOtelcolConfig } from './otel_collector';
 
 async function fetchAgentPolicy(
@@ -108,6 +110,11 @@ export async function getFullAgentPolicy(
      */
     redactSecrets?: boolean;
     spaceId?: string;
+    /**
+     * Called with the agentless params of an agentless agent policy. They are never part of
+     * the returned policy: deployPolicies writes them next to `data`.
+     */
+    onAgentlessParams?: (params: AgentlessParams) => void;
   }
 ): Promise<FullAgentPolicy | null> {
   const logger = appContextService.getLogger().get('getFullAgentPolicy');
@@ -207,6 +214,34 @@ export async function getFullAgentPolicy(
     agentPolicy.has_agent_version_conditions,
     agentPolicyNamespace
   );
+
+  const agentlessParamsPackagePolicy = getAgentlessParamsPackagePolicy(agentPolicy);
+  if (agentlessParamsPackagePolicy && options?.onAgentlessParams) {
+    // A failure here drops only the params: the compiled policy is still deployed. The log
+    // line carries IDs only, never an error text, which can quote var values.
+    try {
+      options.onAgentlessParams(
+        buildAgentlessParams({
+          agentPolicy,
+          packagePolicy: agentlessParamsPackagePolicy,
+          packageInfo: agentlessParamsPackagePolicy.package
+            ? packageInfoCache.get(pkgToPkgKey(agentlessParamsPackagePolicy.package))
+            : undefined,
+          useOutput: getCompiledUseOutput(agentlessParamsPackagePolicy, dataOutput, outputs),
+        })
+      );
+    } catch {
+      logger.warn(
+        `Unable to build agentless params for agent policy [${agentPolicy.id}] and package policy [${agentlessParamsPackagePolicy.id}], deploying it without them`
+      );
+    }
+  } else if (agentPolicy.supports_agentless === true && options?.onAgentlessParams) {
+    logger.debug(
+      `Agentless agent policy [${agentPolicy.id}] has ${
+        agentPolicy.package_policies?.length ?? 0
+      } package policies, so it gets no agentless params`
+    );
+  }
 
   let otelcolConfig;
   if (experimentalFeature.enableOtelIntegrations) {
@@ -311,8 +346,14 @@ export async function getFullAgentPolicy(
   const rawPackagePolicySecretReferences = (agentPolicy?.package_policies || []).flatMap(
     (policy) => policy.secret_references || []
   );
-  const compiledSecretIds =
-    rawPackagePolicySecretReferences.length > 0
+  // Agentless policies are the exception to the pruning above, for every caller of this
+  // function: their params hold a placeholder for every secret var of the package policy, so
+  // every reference of that package policy is kept, rendered by the template or not.
+  const keepEverySecretReference = agentlessParamsPackagePolicy !== undefined;
+  // `undefined` keeps every reference, as the fail-open case does.
+  const compiledSecretIds = keepEverySecretReference
+    ? undefined
+    : rawPackagePolicySecretReferences.length > 0
       ? collectCompiledSecretRefIds([agentInputs, otelcolConfig])
       : new Set<string>();
   let packagePolicySecretReferences = compiledSecretIds
@@ -1282,4 +1323,15 @@ export function redactProxySecretsFromPolicy(
     }
   }
   return policy;
+}
+
+/** The `use_output` that compilation gives the inputs of a package policy. */
+function getCompiledUseOutput(
+  packagePolicy: PackagePolicy,
+  dataOutput: Output,
+  outputs: Output[]
+): string {
+  const outputId = packagePolicy.output_id || getOutputIdForAgentPolicy(dataOutput);
+  const output = outputs.find(({ id: candidateId }) => candidateId === outputId);
+  return output ? getOutputIdForAgentPolicy(output) : outputId;
 }

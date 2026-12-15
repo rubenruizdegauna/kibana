@@ -68,6 +68,10 @@ import { unenrollForAgentPolicyId } from './agents';
 import { getPackageInfo } from './epm/packages';
 import { getPackageInfoCache, setPackageInfoCache } from './epm/packages/cache';
 import { ensureInstalledPackage } from './epm/packages/install';
+import {
+  fleetPolicyDoc,
+  fleetPolicyDocSchemaErrors,
+} from './agent_policies/__fixtures__/agentless_params';
 
 jest.mock('./spaces/helpers');
 
@@ -4145,6 +4149,175 @@ describe('Agent policy', () => {
             agentPolicyService.deployPolicies(createSavedObjectClientMock(), ['policy-1'])
           ).resolves.toEqual([]);
         });
+      });
+    });
+  });
+
+  describe('deployPolicies agentless params', () => {
+    const secretId = 'fake-secret-id-access-key-id-0001';
+    const versionGatedSecretId = 'fake-secret-id-version-gated-0001';
+    const params = {
+      ...structuredClone(fleetPolicyDoc.agentless_params),
+      policy_id: 'policy-1',
+      revision: 2,
+    };
+    const fullAgentPolicy = {
+      ...structuredClone(fleetPolicyDoc.data),
+      id: 'policy-1',
+      revision: 2,
+    } as unknown as FullAgentPolicy;
+
+    const deployDocs = async ({
+      policyAttributes = {},
+      fullPolicy = fullAgentPolicy,
+      options,
+      givesParams = true,
+    }: {
+      policyAttributes?: Record<string, unknown>;
+      fullPolicy?: FullAgentPolicy;
+      options?: Parameters<typeof agentPolicyService.deployPolicies>[3];
+      givesParams?: boolean;
+    }) => {
+      jest.restoreAllMocks();
+      mockedGetFullAgentPolicy.mockReset();
+      const soClient = createSavedObjectClientMock();
+      const esClient = elasticsearchServiceMock.createClusterClient().asInternalUser;
+      esClient.bulk.mockResolvedValue({ errors: false, items: [] } as any);
+      esClient.search.mockResolvedValue({ hits: { hits: [] }, aggregations: {} } as any);
+      mockedAppContextService.getTaskManagerStart.mockReturnValue({
+        ensureScheduled: jest.fn(),
+      } as any);
+      mockedAppContextService.getInternalUserESClient.mockReturnValue(esClient);
+      mockedAppContextService.getExperimentalFeatures.mockReturnValue({
+        enableVersionSpecificPolicies: true,
+      } as any);
+      mockedAppContextService.getFeatureFlags.mockReturnValue({
+        getBooleanValue$: jest.fn().mockReturnValue(of(true)),
+      } as any);
+      mockedOutputService.getDefaultDataOutputId.mockResolvedValue('default-output');
+      mockedGetFullAgentPolicy.mockImplementation(async (_soClient, _id, getOptions) => {
+        if (givesParams) {
+          getOptions?.onAgentlessParams?.(params);
+        }
+        return structuredClone(fullPolicy);
+      });
+      soClient.bulkGet.mockResolvedValue({
+        saved_objects: [
+          {
+            id: 'policy-1',
+            type: AGENT_POLICY_SAVED_OBJECT_TYPE,
+            attributes: {
+              name: 'Policy 1',
+              revision: 2,
+              supports_agentless: true,
+              has_agent_version_conditions: false,
+              schema_version: '99.0.0',
+              ...policyAttributes,
+            },
+            references: [],
+          },
+        ],
+      });
+      jest.spyOn(agentlessAgentService, 'createAgentlessAgent').mockResolvedValue(undefined as any);
+
+      await agentPolicyService.deployPolicies(soClient, ['policy-1'], undefined, options);
+
+      return esClient.bulk.mock.calls.flatMap(([request]) =>
+        (request.operations as any[]).filter((op) => op.policy_id)
+      );
+    };
+
+    it('asks getFullAgentPolicy for the params', async () => {
+      await deployDocs({});
+
+      expect(mockedGetFullAgentPolicy).toHaveBeenCalledWith(
+        expect.anything(),
+        'policy-1',
+        expect.objectContaining({ onAgentlessParams: expect.any(Function) })
+      );
+    });
+
+    it('writes the params next to data in the doc of an agentless policy, valid against the contract schema', async () => {
+      const docs = await deployDocs({});
+
+      expect(docs.map((doc) => doc.policy_id)).toEqual(['policy-1']);
+      const [doc] = docs;
+      expect(doc.agentless_params).toEqual(params);
+      expect(doc.data).not.toHaveProperty('agentless_params');
+      expect(doc.data).toEqual(fullAgentPolicy);
+      expect(fleetPolicyDocSchemaErrors(doc)).toEqual([]);
+    });
+
+    it('writes no params field for a policy that gets no params', async () => {
+      const docs = await deployDocs({
+        policyAttributes: { supports_agentless: false },
+        givesParams: false,
+      });
+
+      expect(docs.map((doc) => doc.policy_id)).toEqual(['policy-1', 'policy-1#sentinel']);
+      for (const doc of docs) {
+        expect(doc).not.toHaveProperty('agentless_params');
+      }
+    });
+
+    it('writes the same params in every version doc', async () => {
+      const docs = await deployDocs({
+        policyAttributes: { has_agent_version_conditions: true },
+        options: { agentVersions: ['9.4', '9.5'] },
+      });
+
+      expect(docs.map((doc) => doc.policy_id)).toEqual(['policy-1#9.4', 'policy-1#9.5']);
+      for (const doc of docs) {
+        expect(doc.agentless_params).toEqual(params);
+        expect(fleetPolicyDocSchemaErrors(doc)).toEqual([]);
+      }
+    });
+
+    describe('secret references of a version doc', () => {
+      const versionGatedPolicy = {
+        ...fullAgentPolicy,
+        inputs: [
+          {
+            id: 'always',
+            type: 'aws-s3',
+            meta: { package: { name: 'aws', version: '3.9.0', agentVersion: '>=9.0.0' } },
+            streams: [{ id: 'always-stream', secret: `$co.elastic.secret{${secretId}}` }],
+          },
+          {
+            id: 'new-agents-only',
+            type: 'aws-s3',
+            meta: { package: { name: 'aws', version: '3.9.0', agentVersion: '>=9.5.0' } },
+            streams: [
+              { id: 'gated-stream', secret: `$co.elastic.secret{${versionGatedSecretId}}` },
+            ],
+          },
+        ],
+        secret_references: [{ id: secretId }, { id: versionGatedSecretId }],
+      } as unknown as FullAgentPolicy;
+
+      it('keeps a reference that only a stripped input renders when the doc has params', async () => {
+        const [doc94] = await deployDocs({
+          policyAttributes: { has_agent_version_conditions: true },
+          fullPolicy: versionGatedPolicy,
+          options: { agentVersions: ['9.4'] },
+        });
+
+        expect(doc94.data.inputs.map((input: { id: string }) => input.id)).toEqual(['always']);
+        expect(doc94.data.secret_references).toEqual([
+          { id: secretId },
+          { id: versionGatedSecretId },
+        ]);
+      });
+
+      it('still drops it when the doc has no params', async () => {
+        const [doc94] = await deployDocs({
+          policyAttributes: { has_agent_version_conditions: true, supports_agentless: false },
+          fullPolicy: versionGatedPolicy,
+          options: { agentVersions: ['9.4'] },
+          givesParams: false,
+        });
+
+        expect(doc94.data.secret_references).toEqual([{ id: secretId }]);
       });
     });
   });

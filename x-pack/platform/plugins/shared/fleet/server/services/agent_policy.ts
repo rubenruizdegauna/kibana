@@ -91,6 +91,7 @@ import {
   VERIFIER_DATASET,
 } from '../../common/constants';
 import type {
+  AgentlessParams,
   AwsCloudConnectorVars,
   AzureCloudConnectorVars,
   CloudConnectorPackagePolicy,
@@ -1994,6 +1995,7 @@ class AgentPolicyService {
 
         logger.debug(`Retrieving full agent policies`);
 
+        const agentlessParamsByPolicyId = new Map<string, AgentlessParams>();
         const fullPolicies = await pMap(
           agentPolicyIds,
           // There are some potential performance concerns around using `getFullAgentPolicy` in this context, e.g.
@@ -2004,6 +2006,7 @@ class AgentPolicyService {
               .getFullAgentPolicy(soClient, agentPolicyId, {
                 agentPolicy: agentPolicies?.find((policy) => policy.id === agentPolicyId),
                 ...(options?.spaceId ? { spaceId: options.spaceId } : {}),
+                onAgentlessParams: (params) => agentlessParamsByPolicyId.set(agentPolicyId, params),
               })
               .then((response) => {
                 if (!response) {
@@ -2073,6 +2076,12 @@ class AgentPolicyService {
             policy_base_id: fullPolicy.id,
             default_fleet_server: policy.is_default_fleet_server === true,
           };
+          // Every copy below spreads this doc, so the base and version docs carry the same
+          // params.
+          const agentlessParams = agentlessParamsByPolicyId.get(fullPolicy.id);
+          if (agentlessParams) {
+            fleetServerPolicy.agentless_params = agentlessParams;
+          }
 
           if (!options?.agentVersions) {
             fleetServerPolicies.push(fleetServerPolicy);
@@ -2480,6 +2489,7 @@ class AgentPolicyService {
       agentVersion?: string;
       redactSecrets?: boolean;
       spaceId?: string;
+      onAgentlessParams?: (params: AgentlessParams) => void;
     }
   ): Promise<FullAgentPolicy | null> {
     const span = apm.startSpan(

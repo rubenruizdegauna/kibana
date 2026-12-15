@@ -305,7 +305,8 @@ export async function getVersionSpecificPolicies(
             updatedFullPolicy?.secret_references ??
             (fleetServerPolicy.data?.secret_references as SecretReference[] | undefined) ??
             [];
-          return strippedIds
+          // The agentless params keep a placeholder for every secret var, whatever this variant renders.
+          return strippedIds && !fleetServerPolicy.agentless_params
             ? refs.filter(({ id: refId }) => !strippedIds.has(refId) || !!versionedIds?.has(refId))
             : refs;
         })(),

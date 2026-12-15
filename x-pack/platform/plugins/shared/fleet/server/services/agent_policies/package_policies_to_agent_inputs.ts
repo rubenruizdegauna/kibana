@@ -438,10 +438,7 @@ export const storedPackagePoliciesToAgentInputs = async (
       ? packageInfoCache.get(pkgToPkgKey(packagePolicy.package))
       : undefined;
 
-    const filteredGlobalDataTags = filterGlobalDataTags(globalDataTags, packageInfo);
-    const packagePolicyTags =
-      filterGlobalDataTags(packagePolicy.global_data_tags ?? [], packageInfo) ?? [];
-    const allTags = [...(filteredGlobalDataTags ?? []), ...packagePolicyTags];
+    const allTags = getPackagePolicyGlobalDataTags(globalDataTags, packagePolicy, packageInfo);
     const addFields = allTags.length > 0 ? globalDataTagsToAddFields(allTags) : undefined;
 
     let packagePolicyWithUpdatedInputs = packagePolicy;
@@ -537,6 +534,19 @@ const globalDataTagsToAddFields = (tags: GlobalDataTag[]): FullAgentPolicyAddFie
     },
   };
 };
+
+/**
+ * The global data tags that compilation adds to the inputs of a package policy: the agent policy
+ * tags, then the package policy tags, both without the agentless ownership tags of the package.
+ */
+export const getPackagePolicyGlobalDataTags = (
+  globalDataTags: GlobalDataTag[] | undefined,
+  packagePolicy: Pick<PackagePolicy, 'global_data_tags'>,
+  packageInfo: PackageInfo | undefined
+): GlobalDataTag[] => [
+  ...(filterGlobalDataTags(globalDataTags, packageInfo) ?? []),
+  ...(filterGlobalDataTags(packagePolicy.global_data_tags ?? [], packageInfo) ?? []),
+];
 
 const filterGlobalDataTags = (
   globalDataTags: GlobalDataTag[] | undefined,

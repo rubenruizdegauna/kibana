@@ -13,6 +13,7 @@ import type { BaseSSLSecrets, MonitoringType, SecretReference, ValueOf } from '.
 import type { PackagePolicy } from './package_policy';
 import type { Output } from './output';
 import type { CloudProvider } from './cloud_connector';
+import type { AgentlessParams } from './agentless_params';
 export type AgentPolicyStatus = typeof agentPolicyStatuses;
 
 // adding a property here? If it should be cloned when duplicating a policy, add it to `agentPolicyService.copy`
@@ -355,6 +356,10 @@ export interface FleetServerPolicy {
   data: {
     [k: string]: unknown;
   };
+  /**
+   * The customer input of an agentless policy, next to `data` so that agents never get it.
+   */
+  agentless_params?: AgentlessParams;
   /**
    * True when this policy is the default policy to start Fleet Server
    */

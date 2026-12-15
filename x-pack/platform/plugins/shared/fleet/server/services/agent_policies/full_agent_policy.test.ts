@@ -6,8 +6,9 @@
  */
 
 import omit from 'lodash/omit';
+import { loggerMock } from '@kbn/logging-mocks';
 
-import type { AgentPolicy, Output, DownloadSource, PackageInfo } from '../../types';
+import type { AgentPolicy, Output, DownloadSource, PackageInfo, PackagePolicy } from '../../types';
 import {
   ECH_AGENTLESS_MANAGED_BULK_OUTPUT_ID,
   SERVERLESS_AGENTLESS_MANAGED_BULK_OUTPUT_ID,
@@ -35,6 +36,7 @@ import {
 import { getMonitoringPermissions } from './monitoring_permissions';
 import { generateOtelcolConfig } from './otel_collector';
 import { fetchRelatedSavedObjects } from './related_saved_objects';
+import { agentlessParamsSchemaErrors } from './__fixtures__/agentless_params';
 
 jest.mock('../epm/packages');
 jest.mock('../fleet_server_host');
@@ -3066,6 +3068,189 @@ describe('getFullAgentPolicy', () => {
       const policy = await getFullAgentPolicy(createSavedObjectClientMock(), 'agent-policy');
 
       expect(policy!.secret_references).toEqual([{ id: 'safe-id' }]);
+    });
+  });
+
+  describe('agentless params', () => {
+    const renderedSecretId = 'fake-secret-id-rendered';
+    const unrenderedSecretId = 'fake-secret-id-not-rendered';
+    const packagePolicy = (overrides: Partial<PackagePolicy> = {}): PackagePolicy => ({
+      id: 'pp-agentless',
+      name: 'agentless-1',
+      namespace: '',
+      enabled: true,
+      supports_agentless: true,
+      package: { name: 'test', version: '1.0.0', title: 'Test' },
+      vars: {
+        rendered: { type: 'password', value: { isSecretRef: true, id: renderedSecretId } },
+        not_rendered: { type: 'password', value: { isSecretRef: true, id: unrenderedSecretId } },
+      },
+      secret_references: [{ id: renderedSecretId }, { id: unrenderedSecretId }],
+      inputs: [
+        {
+          id: 'input-agentless',
+          type: 'logfile',
+          enabled: true,
+          streams: [
+            {
+              id: 'logfile-test.logs-pp-agentless',
+              enabled: true,
+              compiled_stream: { password: `$co.elastic.secret{${renderedSecretId}}` },
+              data_stream: { type: 'logs', dataset: 'test.logs' },
+            },
+          ],
+        },
+      ],
+      created_at: '',
+      updated_at: '',
+      created_by: '',
+      updated_by: '',
+      revision: 1,
+      policy_ids: ['agent-policy'],
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      mockedGetPackageInfo.mockResolvedValue({
+        name: 'test',
+        version: '1.0.0',
+        data_streams: [{ type: 'logs', dataset: 'test.logs' }],
+      } as PackageInfo);
+    });
+
+    const getPolicy = async () => {
+      const onAgentlessParams = jest.fn();
+      const policy = await getFullAgentPolicy(createSavedObjectClientMock(), 'agent-policy', {
+        onAgentlessParams,
+      });
+      return { policy: policy!, onAgentlessParams };
+    };
+
+    it('keeps the reference of a secret var that the template does not render', async () => {
+      mockAgentPolicy({ supports_agentless: true, package_policies: [packagePolicy()] });
+
+      const { policy } = await getPolicy();
+
+      expect(policy.secret_references).toEqual([
+        { id: renderedSecretId },
+        { id: unrenderedSecretId },
+      ]);
+    });
+
+    it('still prunes the reference of a secret var that is not rendered in a policy that is not agentless', async () => {
+      mockAgentPolicy({ package_policies: [packagePolicy({ supports_agentless: false })] });
+
+      const { policy } = await getPolicy();
+
+      expect(policy.secret_references).toEqual([{ id: renderedSecretId }]);
+    });
+
+    it('gives the params of an agentless policy and leaves them out of the policy', async () => {
+      mockAgentPolicy({
+        supports_agentless: true,
+        namespace: 'agent-ns',
+        revision: 4,
+        package_policies: [packagePolicy()],
+      });
+
+      const { policy, onAgentlessParams } = await getPolicy();
+
+      expect(onAgentlessParams).toHaveBeenCalledTimes(1);
+      const [params] = onAgentlessParams.mock.calls[0];
+      expect(params).toMatchObject({
+        params_version: 1,
+        policy_id: 'agent-policy',
+        revision: 4,
+        package_policy_id: 'pp-agentless',
+        namespace: 'agent-ns',
+        vars: {
+          rendered: { type: 'password', value: `$co.elastic.secret{${renderedSecretId}}` },
+          not_rendered: { type: 'password', value: `$co.elastic.secret{${unrenderedSecretId}}` },
+        },
+      });
+      expect(agentlessParamsSchemaErrors(params)).toEqual([]);
+      expect(policy).not.toHaveProperty('agentless_params');
+      expect(JSON.stringify(policy.inputs)).not.toContain(unrenderedSecretId);
+    });
+
+    it('gives each input the use_output that compilation gives it', async () => {
+      mockAgentPolicy({ supports_agentless: true, package_policies: [packagePolicy()] });
+
+      const { policy, onAgentlessParams } = await getPolicy();
+
+      const [params] = onAgentlessParams.mock.calls[0];
+      expect(policy.inputs[0].use_output).toBe('default');
+      expect(params.inputs.map((input: { use_output: string }) => input.use_output)).toEqual([
+        'default',
+      ]);
+    });
+
+    it('gives the output of the package policy as use_output when it has one', async () => {
+      const dataOutput = {
+        id: 'fake-agentless-output',
+        is_default: false,
+        is_default_monitoring: false,
+        name: 'agentless output',
+        type: 'elasticsearch',
+        hosts: ['https://es.example:443'],
+      } as Output;
+      const relatedSavedObjects = await mockedFetchRelatedSavedObjects.getMockImplementation()!(
+        soClientMock,
+        {} as AgentPolicy
+      );
+      mockedFetchRelatedSavedObjects.mockResolvedValue({
+        ...relatedSavedObjects,
+        outputs: [...relatedSavedObjects.outputs, dataOutput],
+      });
+      mockAgentPolicy({
+        supports_agentless: true,
+        package_policies: [packagePolicy({ output_id: 'fake-agentless-output' })],
+      });
+
+      const { policy, onAgentlessParams } = await getPolicy();
+
+      expect(policy.inputs[0].use_output).toBe('fake-agentless-output');
+      expect(onAgentlessParams.mock.calls[0][0].inputs[0].use_output).toBe('fake-agentless-output');
+    });
+
+    it('deploys the compiled policy without params when the params cannot be built', async () => {
+      const logger = loggerMock.create();
+      const childLogger = loggerMock.create();
+      logger.get.mockReturnValue(childLogger);
+      jest.spyOn(appContextService, 'getLogger').mockReturnValue(logger);
+      const broken = packagePolicy();
+      // A var entry that compilation never reads, but the params builder does.
+      broken.vars = { ...broken.vars, broken: null } as unknown as PackagePolicy['vars'];
+      mockAgentPolicy({ supports_agentless: true, package_policies: [broken] });
+
+      const { policy, onAgentlessParams } = await getPolicy();
+
+      expect(policy.inputs.map(({ id }) => id)).toEqual(['input-agentless']);
+      expect(policy.secret_references).toEqual([
+        { id: renderedSecretId },
+        { id: unrenderedSecretId },
+      ]);
+      expect(onAgentlessParams).not.toHaveBeenCalled();
+      expect(childLogger.warn).toHaveBeenCalledWith(
+        'Unable to build agentless params for agent policy [agent-policy] and package policy [pp-agentless], deploying it without them'
+      );
+    });
+
+    it.each([
+      ['not agentless', { package_policies: [packagePolicy({ supports_agentless: false })] }],
+      [
+        'agentless with two package policies',
+        {
+          supports_agentless: true,
+          package_policies: [packagePolicy(), packagePolicy({ id: 'pp-agentless-2' })],
+        },
+      ],
+    ])('gives no params for a policy %s', async (_name, agentPolicy) => {
+      mockAgentPolicy(agentPolicy);
+
+      const { onAgentlessParams } = await getPolicy();
+
+      expect(onAgentlessParams).not.toHaveBeenCalled();
     });
   });
 

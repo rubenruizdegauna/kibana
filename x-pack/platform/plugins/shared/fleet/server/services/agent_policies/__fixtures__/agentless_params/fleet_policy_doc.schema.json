@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": ".fleet-policies doc of an agentless policy",
+  "description": "What Kibana writes to .fleet-policies for an agentless agent policy: the compiled doc plus agentless_params next to data. data does not change, except that data.secret_references also lists the secrets of the params. Kibana writes the params in every copy of the doc.",
+  "type": "object",
+  "required": [
+    "policy_id",
+    "revision_idx",
+    "data",
+    "agentless_params"
+  ],
+  "properties": {
+    "policy_id": {
+      "description": "Agent policy ID, or <id>#<major.minor> for a version copy.",
+      "type": "string",
+      "minLength": 1
+    },
+    "revision_idx": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "data": {
+      "description": "The compiled policy.",
+      "type": "object",
+      "properties": {
+        "secret_references": {
+          "description": "Every secret ID found in the compiled inputs, plus the IDs of the secret vars of the package policy (its own secret_references). Never IDs found by scanning var values.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "agentless_params": {
+      "description": "Secret vars hold $co.elastic.secret{<id>} placeholders.",
+      "$ref": "agentless_params.schema.json"
+    }
+  }
+}
