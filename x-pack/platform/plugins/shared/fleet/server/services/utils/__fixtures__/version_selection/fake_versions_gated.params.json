@@ -1,0 +1,68 @@
+{
+  "id": "fake-agent-policy-0001",
+  "revision": 1,
+  "outputs": {
+    "default": {
+      "type": "elasticsearch",
+      "hosts": ["https://es.fake.example:443"],
+      "api_key": "fake-api-key-0001"
+    }
+  },
+  "agentless_params": {
+    "params_version": 1,
+    "policy_id": "fake-agent-policy-0001",
+    "revision": 1,
+    "package_policy_id": "fake-package-policy-0001",
+    "enabled": true,
+    "package": { "name": "fake_versions_gated", "version": "1.0.0" },
+    "namespace": "default",
+    "inputs": [
+      {
+        "type": "aws-s3",
+        "policy_template": "first",
+        "enabled": true,
+        "use_output": "default",
+        "streams": [
+          {
+            "id": "aws-s3-fake_versions_gated.first-fake-package-policy-0001",
+            "enabled": true,
+            "data_stream": { "type": "logs", "dataset": "fake_versions_gated.first" },
+            "vars": {
+              "queue_url": {
+                "type": "text",
+                "value": "https://sqs.eu-central-1.amazonaws.com/123456789012/fake-first-queue"
+              },
+              "role_arn": {
+                "type": "text",
+                "value": "arn:aws:iam::123456789012:role/fake-reader"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "aws-s3",
+        "policy_template": "second",
+        "enabled": true,
+        "use_output": "default",
+        "streams": [
+          {
+            "id": "aws-s3-fake_versions_gated.second-fake-package-policy-0001",
+            "enabled": true,
+            "data_stream": { "type": "logs", "dataset": "fake_versions_gated.second" },
+            "vars": {
+              "queue_url": {
+                "type": "text",
+                "value": "https://sqs.eu-central-1.amazonaws.com/123456789012/fake-second-queue"
+              },
+              "role_arn": {
+                "type": "text",
+                "value": "arn:aws:iam::123456789012:role/fake-reader"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
